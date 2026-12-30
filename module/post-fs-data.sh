@@ -42,8 +42,8 @@ for kv in \
   persist.sys.mmms.reclaim_switch:false \
   persist.sys.mmms.file_page_clean:0 \
   persist.sys.mmms.lowmem.wmark.boost.factor:0 \
-  persist.sys.mmms.file.thrashing.percentage:30 \
-  persist.sys.mmms.file.thrashing.critical.percentage:60 \
+  persist.sys.mmms.file.thrashing.percentage:60 \
+  persist.sys.mmms.file.thrashing.critical.percentage:85 \
   persist.sys.mmms.lowmem_kill_subprocess:0 \
   persist.sys.mmms.skip.benchmark.kill:1 \
   persist.sys.mmms.clean.cached.process.limit:0 \
@@ -61,8 +61,6 @@ for kv in \
   persist.sys.stability.swapEnable:false \
   persist.sys.smartpower.intercept.enable:false \
   persist.sys.kill_heap_exception_app_enable:false \
-  persist.sys.mi.psi_partial_stall:250 \
-  persist.sys.mi.psi_complete_stall:800 \
   persist.sys.mi.thrashing_limit_pct:100 \
   persist.sys.mi.thrashing_critical_pct:100 \
   persist.sys.min.swap.free:0 \
@@ -70,6 +68,20 @@ for kv in \
   persist.sys.minfree_8g:16384,20480,32768,131072,384000,524288 \
   persist.sys.minfree_12g:16384,20480,131072,384000,524288,819200 \
   persist.sys.minfree_def:16384,20480,32768,131072,384000,524288
+do
+  setprop "${kv%%:*}" "${kv#*:}"
+done
+# MIUI 魔改 lmkd：mi_update_props() 会用 persist.sys.mi.psi_* 覆盖 ro.lmk.psi_*（默认 250/800），
+# 不设这里的话 ro.lmk 的 500/1000 折中参数根本进不到 lmkd（2026-12-31 实测 lmkd 内存里仍是 250/800）。
+# 注意 psi_complete_stall 不能超过 PSI window（1000ms）：写成 1010 会让 PSI monitor 初始化 EINVAL，
+# lmkd 启动即 "Failed to initialize PSI monitors" 退出并进入重启循环。
+# MIUI mmms 自己的文件抖动杀分支（reason "lower file page and thrashing"）由
+# persist.sys.mmms.file.thrashing.percentage（默认 30）/ critical.percentage（默认 60）控制，折中放宽到 60/85。
+for kv in \
+  persist.sys.mi.psi_partial_stall:500 \
+  persist.sys.mi.psi_complete_stall:1000 \
+  persist.sys.mmms.file.thrashing.percentage:60 \
+  persist.sys.mmms.file.thrashing.critical.percentage:85
 do
   setprop "${kv%%:*}" "${kv#*:}"
 done

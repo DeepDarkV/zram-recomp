@@ -283,6 +283,27 @@ apply_lmk_props() {
       rp "$k" "$v" && { changed=0; tlog "prop $k -> $v"; }
     fi
   done
+  # MIUI lmkd 的 mi_update_props() 用 persist.sys.mi.psi_* 覆盖 ro.lmk.psi_*（默认 250/800），
+  # 必须一起设；psi_complete_stall 上限 1000（PSI window=1000ms，>1000 monitor 初始化失败 lmkd 会退出重启）。
+  mpc=$(getprop persist.sys.mi.psi_complete_stall 2>/dev/null)
+  case "$mpc" in
+    ''|*[!0-9]*) ;;
+    *) if [ "$mpc" -gt 1000 ]; then
+         setprop persist.sys.mi.psi_complete_stall 1000 2>/dev/null && { changed=0; tlog "clamp persist.sys.mi.psi_complete_stall $mpc -> 1000"; }
+       fi;;
+  esac
+  for kv in \
+    persist.sys.mi.psi_partial_stall:500 \
+    persist.sys.mi.psi_complete_stall:1000 \
+    persist.sys.mmms.switch:1 \
+    persist.sys.mmms.file.thrashing.percentage:60 \
+    persist.sys.mmms.file.thrashing.critical.percentage:85
+  do
+    k=${kv%%:*}; v=${kv#*:}
+    if [ "$(getprop "$k" 2>/dev/null)" != "$v" ]; then
+      setprop "$k" "$v" 2>/dev/null && { changed=0; tlog "prop $k -> $v"; }
+    fi
+  done
   return $changed
 }
 

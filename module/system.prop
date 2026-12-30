@@ -5,6 +5,10 @@
 # MemAvailable 还有 2~3GB 就因 PSI 一时抖动连杀 28 个缓存进程。
 # 现改为 500/1000，medium=1001（中等压力不杀），只有 critical（full stall）
 # 才按 adj>=800 杀缓存，兼顾不卡顿与留存。
+# 注意：MIUI 魔改 lmkd 的 mi_update_props() 还会读 persist.sys.mi.psi_partial_stall /
+# persist.sys.mi.psi_complete_stall（默认 250/800）覆盖这里的 ro.lmk 值，真正生效的
+# 是 post-fs-data.sh / service.sh 设置的 persist.sys.mi.*（500/1000），这里保留同值兜底。
+# persist.sys.mi.psi_complete_stall 不能超过 1000（PSI window=1000ms），否则 lmkd 起不来。
 ro.lmk.use_psi=true
 ro.lmk.use_minfree_levels=false
 ro.lmk.psi_partial_stall_ms=500

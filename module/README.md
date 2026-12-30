@@ -10,7 +10,7 @@
 - **MIUI ExtM 适配**：czram 提供 ExtM 需要的 `/sys/block/zram0/idle_stat`（10 个空闲老化等级页数）与 vold ExtM 写回语法 `"idle <pages> <level>"`（也兼容无前缀的 `"<pages> <level>"`），使 ExtM 的熄屏/内存压力写回正常工作。
 - **ExtM 配额兜底**：ExtM 日配额 `writeback_limit=1835008` 页（7 GiB）用尽后，service.sh 自动再补 7 GiB（每个自然日最多 4 次，合计最多 35 GiB/日）。
 - **后台留存调优**：
-  - lmkd 折中 PSI：`psi_partial_stall_ms=500`、`psi_complete_stall_ms=1000`、`low=1001`、`medium=1001`、`critical=800`（中等压力不杀，仅在 full-stall critical 时按 adj≥800 杀缓存）；
+  - lmkd 折中 PSI：`psi_partial_stall_ms=500`、`psi_complete_stall_ms=1000`、`low=1001`、`medium=1001`、`critical=800`（中等压力不杀，仅在 full-stall critical 时按 adj≥800 杀缓存）。**注意**：MIUI 魔改 lmkd 的 `mi_update_props()` 会用 `persist.sys.mi.psi_partial_stall` / `persist.sys.mi.psi_complete_stall`（默认 250/800）覆盖 `ro.lmk.psi_*`，所以脚本同时固化这两个 persist 属性为 500/1000（complete 不能超过 PSI window 1000ms，否则 lmkd 起不来）；MI mmms 自己的文件抖动杀分支（reason `lower file page and thrashing`）阈值 `persist.sys.mmms.file.thrashing.percentage` / `critical.percentage` 也由默认 30/60 放宽到 60/85；
   - 关闭 UMMS / 预加载 / 预启动 / 智能省电拦截等（`post-fs-data.sh` 的 persist 属性）；
   - VM 参数：swappiness 125、vfs_cache_pressure 150、dirty 5/10、page-cluster 1、watermark_scale_factor 50、min_free_kbytes 32768、compaction_proactiveness 20、oom_dump_tasks 0 等；
   - 关闭 MIUI `mi_reclaim`、停止 `mimd-service2_0`、THP 设为 `never`；
@@ -33,7 +33,7 @@
 
 ## 安装 / 更新
 
-1. 从 Releases 下载 `zram_recomp-v1.0.0.zip`。
+1. 从 Releases 下载 `zram_recomp-v1.0.2.zip`。
 2. KernelSU 管理器「安装模块」选择 zip，重启。
 3. 验证（重启后）：
 
@@ -45,6 +45,10 @@ cat /sys/block/zram0/idle_stat           # 10 个整数（空闲老化等级 1..
 cat /sys/block/zram0/bd_stat             # bd_count / bd_reads / bd_writes
 cat /sys/block/zram0/writeback_limit     # ExtM 当日剩余配额（页）
 getprop ro.lmk.psi_partial_stall_ms      # 500
+getprop persist.sys.mi.psi_partial_stall  # 500（MIUI lmkd 实际读取的值）
+getprop persist.sys.mi.psi_complete_stall # 1000
+getprop persist.sys.mmms.file.thrashing.percentage           # 60
+getprop persist.sys.mmms.file.thrashing.critical.percentage  # 85
 ```
 
 ## 文件说明

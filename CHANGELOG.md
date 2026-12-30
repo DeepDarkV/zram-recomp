@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.2 (2026-12-31)
+
+修复「lmkd 折中 PSI 调参没有生效」：MIUI 魔改 lmkd 的 `mi_update_props()` 会用 `persist.sys.mi.psi_partial_stall`（默认 250）和 `persist.sys.mi.psi_complete_stall`（默认 800）覆盖 `ro.lmk.psi_*`，而模块 `post-fs-data.sh` 之前恰好把这两个属性写成了 250/800，导致 `ro.lmk` 的 500/1000 从未进入 lmkd（实测 lmkd 进程内存里是 250/800；改为 persist.sys.mi.*=500/1000 后 lmkd 内存才变为 500/1000）。另外 02:56 的杀后台理由是 MI mmms 分支的 `cw` 和 `lower file page and thrashing`（由 `persist.sys.mmms.file.thrashing.percentage=30` / `critical.percentage=60` 控制）。
+
+- **post-fs-data.sh**：`persist.sys.mi.psi_partial_stall=500`、`persist.sys.mi.psi_complete_stall=1000`（从 250/800 改）；`persist.sys.mmms.file.thrashing.percentage=60`、`critical.percentage=85`（从 30/60 改，放宽文件抖动杀分支）；补充 MI lmkd 覆盖关系的注释。
+- **service.sh**：`apply_lmk_props` 增加对上述 persist 属性的防漂移检查和重设（改了会触发 lmkd reinit），并把 `persist.sys.mi.psi_complete_stall` 钳制到 ≤1000（>1000 会让 PSI monitor 初始化 EINVAL，lmkd 反复退出重启——实测写 1010 时 logcat 报 `/proc/pressure/memory write failed for psi stall type 'full'; errno=22`）。
+- **system.prop**：补充说明 `ro.lmk.psi_*` 会被 `persist.sys.mi.*` 覆盖，保留同值兜底。
+- **README**：更新 lmkd 说明和验证命令（v1.0.2）。
+
 ## v1.0.1 (2026-12-31)
 
 修复 ExtM 写回在开机十几分钟内把 7 GiB 配额消耗光、之后「不再回写」的问题。
