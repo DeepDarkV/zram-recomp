@@ -24,6 +24,7 @@ RC_INTERVAL=2400         # 40 分钟一轮
 # 用尽后内核返回 EIO、ExtM 不再写回。兜底：当日用尽（limit==0）时由本脚本给内核再充 7 GiB，
 # 每天最多充一次（EXTM_ADD_PAGES），ExtM 自己继续按它的策略（熄屏/内存压力）写回。
 EXTM_ADD_PAGES=1835008
+TICK=120
 
 log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; echo "zram_recomp: $*" > /dev/kmsg 2>/dev/null; }
 
