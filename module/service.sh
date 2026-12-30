@@ -4,7 +4,7 @@
 #    重新配置为 qpace-lz4 主压缩 + zstd 冷页重压缩；失败自动重试，任何失败都保证恢复 swap。
 # 2) 周期对空闲冷页做 zstd 重压缩（idle 1800s, threshold=1024，只压压缩后 >=1KB 的页）。
 # 3) MIUI ExtM 负责 UFS 冷页写回（依赖 czram 提供的 idle_stat）；日配额（writeback_limit）
-#    用尽后由本脚本再补 7 GiB，每天一次（extm_topup）。
+#    用尽后由本脚本再补 7 GiB，每个自然日最多 EXTM_TOPUPS_PER_DAY 次（extm_topup）。
 # 4) 后台留存调优：lmkd / VM 参数防漂移、关闭 MIUI 内存回收相关组件。
 MODDIR=${0%/*}
 LOG="$MODDIR/service.log"
@@ -21,9 +21,10 @@ RC_INTERVAL=2400         # 40 分钟一轮
 
 # ---- ExtM 配额兜底 ----
 # MIUI ExtM 日配额（writeback_limit）= persist.miui.extm.daily_flush_count = 1835008 页（7 GiB）。
-# 用尽后内核返回 EIO、ExtM 不再写回。兜底：当日用尽（limit==0）时由本脚本给内核再充 7 GiB，
-# 每天最多充一次（EXTM_ADD_PAGES），ExtM 自己继续按它的策略（熄屏/内存压力）写回。
+# 用尽后内核返回 EIO、ExtM 不再写回。兜底：用尽（limit==0）时由本脚本给内核再充 7 GiB，
+# 每个自然日最多充 EXTM_TOPUPS_PER_DAY 次（EXTM_ADD_PAGES），ExtM 自己继续按它的策略（熄屏/内存压力）写回。
 EXTM_ADD_PAGES=1835008
+EXTM_TOPUPS_PER_DAY=4
 TICK=120
 
 log() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOG" 2>/dev/null; echo "zram_recomp: $*" > /dev/kmsg 2>/dev/null; }
@@ -150,18 +151,19 @@ reconfigure() {
 }
 
 # ---------------- 状态持久化 ----------------
-last_rc=0; topup_day=""
+last_rc=0; topup_day=""; topup_cnt=0
 load_state() {
   [ -f "$STATE" ] || return 0
   while IFS='=' read -r k v; do
     case "$k" in
       last_rc) last_rc=$v;;
       topup_day) topup_day=$v;;
+      topup_cnt) topup_cnt=$v;;
     esac
   done < "$STATE"
 }
 save_state() {
-  printf 'last_rc=%s\ntopup_day=%s\n' "$last_rc" "$topup_day" > "$STATE.tmp" 2>/dev/null && mv "$STATE.tmp" "$STATE" 2>/dev/null
+  printf 'last_rc=%s\ntopup_day=%s\ntopup_cnt=%s\n' "$last_rc" "$topup_day" "$topup_cnt" > "$STATE.tmp" 2>/dev/null && mv "$STATE.tmp" "$STATE" 2>/dev/null
 }
 
 # ---------------- zstd 冷页重压缩 ----------------
@@ -188,7 +190,7 @@ do_recompress() {
 # 午夜 JobScheduler 重新写入 persist.miui.extm.daily_flush_count=1835008 页=7GiB）。
 # 配额减到 0 后 ExtM 的写回返回 EIO、当天不再写。这里在检测到 limit==0 时
 # 直接给 writeback_limit 再写 1835008（+7GiB），ExtM 下一次熄屏/内存压力即可继续写回；
-# 每天只加一次（topup_day 记录在 wb_state），避免无上限消耗 UFS。
+# 每个自然日最多补 EXTM_TOPUPS_PER_DAY 次（topup_day/topup_cnt 记在 wb_state），避免无上限消耗 UFS。
 extm_topup() {
   [ -e /sys/block/zram0/idle_stat ] || return 0
   [ "$(cat "$CTL/writeback_limit_enable" 2>/dev/null)" = "1" ] || return 0
@@ -196,14 +198,16 @@ extm_topup() {
   case "$lim" in ''|*[!0-9]*) return 0;; esac
   [ "$lim" -gt 0 ] && return 0
   day=$(date +%Y%m%d)
-  if [ "$topup_day" = "$day" ]; then
+  [ "$topup_day" = "$day" ] || topup_cnt=0
+  if [ "$topup_cnt" -ge "$EXTM_TOPUPS_PER_DAY" ]; then
     return 0
   fi
   echo "$EXTM_ADD_PAGES" > "$CTL/writeback_limit" 2>/dev/null || return 0
   new=$(cat "$CTL/writeback_limit" 2>/dev/null)
   topup_day=$day
+  topup_cnt=$((topup_cnt + 1))
   save_state
-  log "extm quota exhausted -> top-up +$EXTM_ADD_PAGES pages (+7GiB), writeback_limit now $new ($day)"
+  log "extm quota exhausted -> top-up #$topup_cnt/$EXTM_TOPUPS_PER_DAY +$EXTM_ADD_PAGES pages (+7GiB), writeback_limit now $new ($day)"
 }
 
 # ---------------- MGLRU 开关 ----------------

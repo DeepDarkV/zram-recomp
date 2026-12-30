@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # KernelSU / Magisk module installer check for zram_recomp
 KERNEL_RELEASE="6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k"
-CZRAM_SHA256="c6f53e5b7dccdc20972d50ec6f54bbedfd865ac1709e96ead899c09ed29ede79"
+CZRAM_SHA256="7e33b85c15e6485adc553184c3007f9d570ac3106127436164db2d1e97676a0d"
 QPACE_DRV_SHA256="aeffbf1e358043d11c741fd496b6ce4ef4a7712c09260dfa54f8bacce3287c2c"
 QPACE_ZRAM_SHA256="29f3e83b3ae1145cafebe3b0e6aece2977d2ba2f68a2921389439cedbe5567a9"
 

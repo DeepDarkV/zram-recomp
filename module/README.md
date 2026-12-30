@@ -7,8 +7,8 @@
 - **qpace-lz4 主压缩**：`qpace_drv.ko`（QPaCE 引擎）+ `qpace_zram.ko` 注册 `qpace-lz4` crypto 算法，zram0 压缩流实际使用它（`/proc/crypto` 中 `qpace-lz4` selftest passed、refcnt > 0）。
 - **zstd 冷页重压缩**：`czram.ko` 开启 `CONFIG_ZRAM_MULTI_COMP` + `CONFIG_ZRAM_MEMORY_TRACKING` + `CONFIG_ZRAM_TRACK_ENTRY_ACTIME`；空闲页以 `zstd` 二次压缩（service.sh 熄屏且间隔 ≥40 分钟时触发，idle 1800s、threshold 1024、每批 16384 页最多 8 批）。
 - **20 GiB zram**：`persist.sys.zram.disksize=16:20480`，由 MIUI PerfInit 开机设定大小并挂 `/dev/block/loop44` 为 backing_dev（`/data/extm/extm_file`）。
-- **MIUI ExtM 适配**：czram 提供 ExtM 需要的 `/sys/block/zram0/idle_stat`（10 个空闲老化等级页数）与 vold 使用的数字写回语法 `" <pages> <level>"`，使 ExtM 的熄屏/内存压力写回正常工作。
-- **ExtM 配额兜底**：ExtM 日配额 `writeback_limit=1835008` 页（7 GiB）用尽后，service.sh 自动再补 7 GiB（每天仅一次，合计最多 14 GiB/日）。
+- **MIUI ExtM 适配**：czram 提供 ExtM 需要的 `/sys/block/zram0/idle_stat`（10 个空闲老化等级页数）与 vold ExtM 写回语法 `"idle <pages> <level>"`（也兼容无前缀的 `"<pages> <level>"`），使 ExtM 的熄屏/内存压力写回正常工作。
+- **ExtM 配额兜底**：ExtM 日配额 `writeback_limit=1835008` 页（7 GiB）用尽后，service.sh 自动再补 7 GiB（每个自然日最多 4 次，合计最多 35 GiB/日）。
 - **后台留存调优**：
   - lmkd 折中 PSI：`psi_partial_stall_ms=500`、`psi_complete_stall_ms=1000`、`low=1001`、`medium=1001`、`critical=800`（中等压力不杀，仅在 full-stall critical 时按 adj≥800 杀缓存）；
   - 关闭 UMMS / 预加载 / 预启动 / 智能省电拦截等（`post-fs-data.sh` 的 persist 属性）；
@@ -82,7 +82,7 @@ getprop ro.lmk.psi_partial_stall_ms      # 500
 2. 应用 MGLRU、lmkd/VM 调优、关键进程保护、关闭 mi_reclaim/mimd。
 3. tick（120 秒）循环：
    - 防漂移重设 lmkd 属性（变化时 `setprop lmkd.reinit 1`）、VM 参数、proc 保护、reclaim 关闭；
-   - `extm_topup`：当 `writeback_limit==0` 且当天未补过时，写回 1835008（+7 GiB）；
+   - `extm_topup`：当 `writeback_limit==0` 且当日补充次数未达上限（4 次）时，写回 1835008（+7 GiB）；
    - 若 `comp_algorithm` 不是 `[qpace-lz4]` 或 `recomp_algorithm` 不含 `zstd`：重新 reconfigure（swapoff → reset → 设算法/backing_dev/disksize → mkswap+swapon，保底恢复 swap）；
    - 熄屏且距上轮 ≥40 分钟、电量 ≥25%：`do_recompress`（写 `idle=1800`，批量 `recompress type=idle max_pages=16384 threshold=1024`，最多 8 批）+ `mglru_snapshot`。
 4. 手工命令：
@@ -96,9 +96,9 @@ sh /data/adb/modules/zram_recomp/service.sh topup   # 手工触发 ExtM 配额�
 
 ## MIUI ExtM 协作细节
 
-MIUI `ExtendMImpl` 每 ~2 分钟通过 vold 向 `/sys/block/zram0/idle` 写 `all` 标记空闲老化等级；`/sys/block/zram0/idle_stat` 返回 10 个以空格分隔的整数（第 i 个 = level == i 的页数，level = 连续未访问的 mark 次数，封顶 10）。熄屏 10 分钟或内存压力时，ExtM 从 `/sys/block/zram0/idle_stat` 计算可写回页数，通过 vold 向 `/sys/block/zram0/writeback` 写 `" <pages> <level>"`（如 `" 5000 10"`）。内核选 level ≥ 指定值的空闲槽位写回 loop44，并从 `writeback_limit` 扣减对应页数。
+MIUI `ExtendMImpl` 每 ~2 分钟通过 vold 向 `/sys/block/zram0/idle` 写 `all` 标记空闲老化等级；`/sys/block/zram0/idle_stat` 返回 10 个以空格分隔的整数（第 i 个 = level == i 的页数，level = 连续未访问的 mark 次数，封顶 10）。熄屏 10 分钟或内存压力时，ExtM 从 `/sys/block/zram0/idle_stat` 计算可写回页数，通过 vold 向 `/sys/block/zram0/writeback` 写 `"idle <pages> <level>"`（如 `"idle 2000 5"`）。内核先剥掉 `idle ` 前缀再按 `<pages> <level>` 选最多 pages 个 level ≥ 指定值的空闲槽位写回 loop44，并从 `writeback_limit` 扣减对应页数。
 
-- 若 `writeback_limit==0`，service.sh 每天补一次 1835008 页（7 GiB），状态记录在 `wb_state` 的 `topup_day`。
+- 若 `writeback_limit==0`，service.sh 在当日补充次数 < 4 时补 1835008 页（7 GiB），状态记录在 `wb_state` 的 `topup_day` / `topup_cnt`。
 - 每晚午夜 MIUI JobScheduler 会把 `writeback_limit` 重置为 `persist.miui.extm.daily_flush_count`（1835008）；兜底状态按自然日重置。
 
 ## MGLRU 开关
@@ -126,4 +126,4 @@ make -C /workspace/k6src O=/workspace/k6build ARCH=arm64 CC=clang LD=ld.lld LLVM
 - 新增 `qpace-lz4` 压缩后端（通过 crypto API 调用 qpace_zram.ko 注册的算法）；
 - 默认算法改为 `qpace-lz4` 主压缩 + `zstd` 副算法，PerfInit reset 后自动保持；
 - 去掉 `BLK_FEAT_SYNCHRONOUS` 修复 vendor zram 残留 tracepoint 导致的 UBSAN 死机；
-- ExtM 支持：`flags` bit24..31 存 8-bit idle level；`zram_accessed/zram_free_page` 清零；`idle_store("all")` 老化累加并封顶 10；新增只读 `idle_stat`（2 秒缓存）；`writeback_store` 支持 `<pages> <level>` 语法（原有 `type=`/`max_pages=` 语法保留）；`max_pages` 限流。
+- ExtM 支持：`flags` bit24..31 存 8-bit idle level；`zram_accessed/zram_free_page` 清零；`idle_store("all")` 老化累加并封顶 10；新增只读 `idle_stat`（2 秒缓存）；`writeback_store` 支持 vold 的 `idle <pages> <level>` 与 `<pages> <level>` 语法（原有 `type=`/`max_pages=` 语法保留）；`max_pages` 限流。

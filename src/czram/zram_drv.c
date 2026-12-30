@@ -1086,11 +1086,20 @@ static ssize_t writeback_store(struct device *dev,
 	args = skip_spaces(buf);
 
 	/*
-	 * Xiaomi/vold ExtM 格式：vold runExtMFlush() 把
-	 * " <flush_number_adjust> <flush_level_adjust>" 写到本节点
-	 * （前导空格 + 两个十进制整数，如 " 5000 10"）。
-	 * 这里按 level 选择最多 max_pages 个空闲槽位写回。
+	 * Xiaomi/vold ExtM 格式：vold runExtMFlush() 子进程实际写的是
+	 * "idle <flush_number_adjust> <flush_level_adjust>"
+	 * （如 "idle 2000 5"，来自 vold 里 "idle" + " " + pages + " " + level）。
+	 * 若落到下面的 AOSP 解析，parse_mode("idle") 会忽略数量与等级、
+	 * 扫掉全部 ZRAM_IDLE 页把 7GiB 配额瞬间写光，所以必须先剥掉 "idle" 前缀。
+	 * 无前缀的 "<pages> <level>"（如 " 5000 10"）也兼容。
 	 */
+	if (!strncmp(args, "idle", 4) &&
+	    (args[4] == ' ' || args[4] == '\t' || args[4] == '\n')) {
+		char *p = skip_spaces(args + 4);
+
+		if (*p >= '0' && *p <= '9')
+			args = p;
+	}
 	if (*args >= '0' && *args <= '9') {
 		char *p1, *v1 = NULL, *p2, *v2 = NULL, *rest;
 		u64 xpages = 0, xlevel = 0;
