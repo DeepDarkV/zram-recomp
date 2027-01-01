@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.3 (2026-12-31)
+
+取消我们自己加的调参（只在极限测试下有用、日常使用是负优化），只保留 swap-controller 4.4.0 学到的参数。
+
+- **lmkd 调参回到 swap-controller 原值**：`ro.lmk.psi_partial_stall_ms=250`、`psi_complete_stall_ms=700`、`medium=906`、`nstrat_psi_partial_ms=250`、`nstrat_psi_complete_ms=700`（此前折中的 500/1000/1001 撤回）；`persist.sys.mi.psi_partial_stall=250`、`psi_complete_stall=800`、`persist.sys.mmms.file.thrashing.percentage=30`、`critical.percentage=60`（同 swap-controller `system.mi.prop`）；`service.sh` 仍做防漂移重设，去掉 psi_complete_stall 钳制。
+- **移除 MGLRU 强制开启**：删除 `mglru_on`、`apply_mglru`/`mglru_snapshot`（MGLRU 会触发死机，不保留）。
+- 保留：20 GiB zram 容量、zstd 冷页重压缩、ExtM 写回配额自动续补（+7 GiB × 最多 4 次/日）、swap-controller 4.4.0 的其余参数（persist 属性、VM 参数、`device_config`/`settings`、关键进程 `active_fg`、关闭 mi_reclaim/mimd/THP）。
+
 ## v1.0.2 (2026-12-31)
 
 修复「lmkd 折中 PSI 调参没有生效」：MIUI 魔改 lmkd 的 `mi_update_props()` 会用 `persist.sys.mi.psi_partial_stall`（默认 250）和 `persist.sys.mi.psi_complete_stall`（默认 800）覆盖 `ro.lmk.psi_*`，而模块 `post-fs-data.sh` 之前恰好把这两个属性写成了 250/800，导致 `ro.lmk` 的 500/1000 从未进入 lmkd（实测 lmkd 进程内存里是 250/800；改为 persist.sys.mi.*=500/1000 后 lmkd 内存才变为 500/1000）。另外 02:56 的杀后台理由是 MI mmms 分支的 `cw` 和 `lower file page and thrashing`（由 `persist.sys.mmms.file.thrashing.percentage=30` / `critical.percentage=60` 控制）。

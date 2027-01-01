@@ -5,7 +5,8 @@
 # 2) 周期对空闲冷页做 zstd 重压缩（idle 1800s, threshold=1024，只压压缩后 >=1KB 的页）。
 # 3) MIUI ExtM 负责 UFS 冷页写回（依赖 czram 提供的 idle_stat）；日配额（writeback_limit）
 #    用尽后由本脚本再补 7 GiB，每个自然日最多 EXTM_TOPUPS_PER_DAY 次（extm_topup）。
-# 4) 后台留存调优：lmkd / VM 参数防漂移、关闭 MIUI 内存回收相关组件。
+# 4) 后台留存调优（沿用 Scene swap-controller 4.4.0 的参数）：lmkd / VM 参数防漂移、
+#    关闭 MIUI 内存回收相关组件。
 MODDIR=${0%/*}
 LOG="$MODDIR/service.log"
 STATE="$MODDIR/wb_state"
@@ -210,34 +211,6 @@ extm_topup() {
   log "extm quota exhausted -> top-up #$topup_cnt/$EXTM_TOPUPS_PER_DAY +$EXTM_ADD_PAGES pages (+7GiB), writeback_limit now $new ($day)"
 }
 
-# ---------------- MGLRU 开关 ----------------
-# 存在 $MODDIR/mglru_on 时开机后强制启用 MGLRU（MIUI init.rc 的 SmartCache 会把它写 0）；
-# 删除该文件则保持关闭。启用状态和 vmstat 快照记到 mglru.log 便于对比。
-MGLRU_ON="$MODDIR/mglru_on"
-MGLRU_LOG="$MODDIR/mglru.log"
-apply_mglru() {
-  cur=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)
-  if [ -f "$MGLRU_ON" ]; then
-    case "$cur" in
-      0x0003|0x0007) return 0;;
-    esac
-    echo y > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
-    new=$(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)
-    echo "$(date '+%m-%d %H:%M:%S') mglru enabled: $cur -> $new" >> "$MGLRU_LOG"
-    log "mglru enabled: $cur -> $new"
-  else
-    if [ "$cur" != "0x0000" ] && [ -n "$cur" ]; then
-      echo 0 > /sys/kernel/mm/lru_gen/enabled 2>/dev/null
-      log "mglru disabled: $cur -> $(cat /sys/kernel/mm/lru_gen/enabled 2>/dev/null)"
-    fi
-  fi
-}
-
-mglru_snapshot() {
-  [ -f "$MGLRU_ON" ] || return 0
-  echo "$(date '+%m-%d %H:%M:%S') $(grep -E '^(workingset_refault_anon|workingset_activate_anon|pswpin|pswpout|pgscan_kswapd|pgsteal_kswapd|pgscan_direct|pgsteal_direct) ' /proc/vmstat 2>/dev/null | tr '\n' ' ')" >> "$MGLRU_LOG"
-}
-
 # ---------------- 后台留存调优（借鉴 Scene swap-controller 4.4.0 的运行时部分） ----------------
 # 属性部分见模块 system.prop / post-fs-data.sh；这里做开机后的运行时参数 + 防止 MIUI 服务回写
 RP=/data/adb/ksu/bin/resetprop
@@ -259,16 +232,16 @@ apply_lmk_props() {
   changed=1
   for kv in \
     ro.lmk.use_psi:true ro.lmk.use_minfree_levels:false \
-    ro.lmk.psi_partial_stall_ms:500 ro.lmk.psi_complete_stall_ms:1000 \
+    ro.lmk.psi_partial_stall_ms:250 ro.lmk.psi_complete_stall_ms:700 \
     ro.lmk.pressure_after_kill_min_score:800 ro.lmk.thrashing_limit:100 ro.lmk.thrashing_limit_decay:10 \
     ro.lmk.swap_free_low_percentage:1 ro.lmk.swap_util_max:100 ro.lmk.swap_is_low_kill_enable:0 \
-    ro.lmk.low:1001 ro.lmk.medium:1001 ro.lmk.critical:800 ro.lmk.critical_upgrade:false \
+    ro.lmk.low:1001 ro.lmk.medium:906 ro.lmk.critical:800 ro.lmk.critical_upgrade:false \
     ro.lmk.upgrade_pressure:100 ro.lmk.downgrade_pressure:100 ro.lmk.kill_heaviest_task:false \
     ro.lmk.kill_timeout_ms:5000 ro.lmk.enhance_batch_kill:false ro.lmk.enable_adaptive_lmk:false \
     ro.lmk.swap_compression_ratio:4 ro.lmk.lowmem_min_oom_score:1001 ro.lmk.direct_reclaim_threshold_ms:0 \
     ro.lmk.kill_heaviest_task_dup:false ro.lmk.enable_preferred_apps:false ro.lmk.super_critical:800 \
     ro.lmk.direct_reclaim_pressure:0 ro.lmk.reclaim_scan_threshold:0 ro.lmk.nstrat_low_swap:1 \
-    ro.lmk.nstrat_psi_partial_ms:500 ro.lmk.nstrat_psi_complete_ms:1000 \
+    ro.lmk.nstrat_psi_partial_ms:250 ro.lmk.nstrat_psi_complete_ms:700 \
     ro.lmk.psi_scrit_complete_stall_ms:800 ro.lmk.nstrat_psi_scrit_complete_stall_ms:800 \
     ro.lmk.nstrat_wmark_boost_factor:0 ro.lmk.cache_percent:5 \
     ro.vendor.perf.enable.prekill:false vendor.prekill_MIN_ADJ_to_Kill:906 vendor.prekill_MAX_ADJ_to_Kill:1001 \
@@ -283,21 +256,14 @@ apply_lmk_props() {
       rp "$k" "$v" && { changed=0; tlog "prop $k -> $v"; }
     fi
   done
-  # MIUI lmkd 的 mi_update_props() 用 persist.sys.mi.psi_* 覆盖 ro.lmk.psi_*（默认 250/800），
-  # 必须一起设；psi_complete_stall 上限 1000（PSI window=1000ms，>1000 monitor 初始化失败 lmkd 会退出重启）。
-  mpc=$(getprop persist.sys.mi.psi_complete_stall 2>/dev/null)
-  case "$mpc" in
-    ''|*[!0-9]*) ;;
-    *) if [ "$mpc" -gt 1000 ]; then
-         setprop persist.sys.mi.psi_complete_stall 1000 2>/dev/null && { changed=0; tlog "clamp persist.sys.mi.psi_complete_stall $mpc -> 1000"; }
-       fi;;
-  esac
+  # MIUI lmkd 的 mi_update_props() 会用 persist.sys.mi.psi_* 覆盖 ro.lmk.psi_*（swap-controller
+  # system.mi.prop 值 250/800）；这里同样防漂移。psi_complete_stall 不能超过 PSI window 1000ms。
   for kv in \
-    persist.sys.mi.psi_partial_stall:500 \
-    persist.sys.mi.psi_complete_stall:1000 \
+    persist.sys.mi.psi_partial_stall:250 \
+    persist.sys.mi.psi_complete_stall:800 \
     persist.sys.mmms.switch:1 \
-    persist.sys.mmms.file.thrashing.percentage:60 \
-    persist.sys.mmms.file.thrashing.critical.percentage:85
+    persist.sys.mmms.file.thrashing.percentage:30 \
+    persist.sys.mmms.file.thrashing.critical.percentage:60
   do
     k=${kv%%:*}; v=${kv#*:}
     if [ "$(getprop "$k" 2>/dev/null)" != "$v" ]; then
@@ -413,7 +379,6 @@ apply_tuning() {
 load_state
 wait_boot
 wait_perfinit
-apply_mglru
 apply_tuning reinit
 
 # 手工测试
@@ -434,7 +399,6 @@ while [ $i -lt 15 ] && ! grep -q '/dev/block/zram0' /proc/swaps 2>/dev/null; do 
 tries=0
 off_cnt=0
 while true; do
-  apply_mglru
   # 运行时调优防止被 MIUI 服务回写（只在值漂移时才写）
   if apply_lmk_props; then setprop lmkd.reinit 1 2>/dev/null; tlog "lmk props drifted, lmkd reinit"; fi
   apply_vm_tuning
@@ -488,7 +452,6 @@ while true; do
        [ $((now - last_rc)) -ge "$RC_INTERVAL" ] && \
        [ "${cap:-50}" -ge 25 ]; then
       do_recompress
-      mglru_snapshot
     fi
 
     sleep "$TICK"

@@ -1,18 +1,14 @@
-# zram_recomp 后台留存调优属性（借鉴 Scene swap-controller 4.4.0 的 system.prop + system.qti.prop + perfconfigstore 补丁）
+# zram_recomp 后台留存调优属性（取自 Scene swap-controller 4.4.0 的 system.prop + system.qti.prop + perfconfigstore 补丁）
 # KernelSU 在 post-fs-data 阶段加载本文件；service.sh 开机后再兜底重设 lmkd 相关项并触发 lmkd reinit。
-# lmkd: Android 11+ 用 PSI 策略（不用 minfree），阈值整体放宽，少杀
-# 2026-12-31 折中：原来 250/700 + medium=906 太敏感，24 个 App 压力测试时
-# MemAvailable 还有 2~3GB 就因 PSI 一时抖动连杀 28 个缓存进程。
-# 现改为 500/1000，medium=1001（中等压力不杀），只有 critical（full stall）
-# 才按 adj>=800 杀缓存，兼顾不卡顿与留存。
+# lmkd: Android 11+ 用 PSI 策略（use_psi=true / use_minfree_levels=false），数值与 swap-controller 一致：
+# psi_partial_stall_ms=250、psi_complete_stall_ms=700、low=1001、medium=906、critical=800。
 # 注意：MIUI 魔改 lmkd 的 mi_update_props() 还会读 persist.sys.mi.psi_partial_stall /
-# persist.sys.mi.psi_complete_stall（默认 250/800）覆盖这里的 ro.lmk 值，真正生效的
-# 是 post-fs-data.sh / service.sh 设置的 persist.sys.mi.*（500/1000），这里保留同值兜底。
-# persist.sys.mi.psi_complete_stall 不能超过 1000（PSI window=1000ms），否则 lmkd 起不来。
+# persist.sys.mi.psi_complete_stall（swap-controller 的 system.mi.prop 值 250/800，由 post-fs-data.sh
+# 写入）覆盖这里的 ro.lmk 值；psi_complete_stall 不能超过 PSI window 1000ms，否则 lmkd 启动失败反复重启。
 ro.lmk.use_psi=true
 ro.lmk.use_minfree_levels=false
-ro.lmk.psi_partial_stall_ms=500
-ro.lmk.psi_complete_stall_ms=1000
+ro.lmk.psi_partial_stall_ms=250
+ro.lmk.psi_complete_stall_ms=700
 ro.lmk.pressure_after_kill_min_score=800
 ro.lmk.thrashing_limit=100
 ro.lmk.thrashing_limit_decay=10
@@ -20,7 +16,7 @@ ro.lmk.swap_free_low_percentage=1
 ro.lmk.swap_util_max=100
 ro.lmk.swap_is_low_kill_enable=0
 ro.lmk.low=1001
-ro.lmk.medium=1001
+ro.lmk.medium=906
 ro.lmk.critical=800
 ro.lmk.critical_upgrade=false
 ro.lmk.upgrade_pressure=100
@@ -41,8 +37,8 @@ ro.lmk.super_critical=800
 ro.lmk.direct_reclaim_pressure=0
 ro.lmk.reclaim_scan_threshold=0
 ro.lmk.nstrat_low_swap=1
-ro.lmk.nstrat_psi_partial_ms=500
-ro.lmk.nstrat_psi_complete_ms=1000
+ro.lmk.nstrat_psi_partial_ms=250
+ro.lmk.nstrat_psi_complete_ms=700
 ro.lmk.psi_scrit_complete_stall_ms=800
 ro.lmk.nstrat_psi_scrit_complete_stall_ms=800
 ro.lmk.nstrat_wmark_boost_factor=0
