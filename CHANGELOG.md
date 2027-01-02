@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.3-clean (2026-12-31)
+
+干净版（clean 分支）：与 v1.0.3 功能相同但**不包含任何 Scene swap-controller 4.4.0 的后台留存 / lmkd / VM 调参**。
+
+- 删除 `system.prop`（ro.lmk.* / QTI 属性）。
+- `post-fs-data.sh`：删除全部 swap-controller persist 调优属性（UMMS、mmms、mi.*、miui/*、preload/precache/prestart、spc、minfree_* 等），只保留 `persist.sys.zram.disksize=16:20480`。
+- `service.sh`：删除 `apply_lmk_props` / `apply_device_config` / `apply_vm_tuning` / `apply_proc_protect` / `apply_reclaim_off` / `apply_tuning` 及 `tune` 手工命令；保留 20 GiB zram、qpace-lz4 主压缩 + zstd 冷页重压缩、ExtM `idle_stat`/写回语法 + 配额续补（+7 GiB × 最多 4 次/日）、算法漂移自愈。
+- 不触碰 lmkd / lmkd_native / `persist.sys.*` 调优 / device_config / settings / mi_reclaim / mimd / THP / MGLRU，全部保持 MIUI 原厂状态。
+
 ## v1.0.3 (2026-12-31)
 
 取消我们自己加的调参（只在极限测试下有用、日常使用是负优化），只保留 swap-controller 4.4.0 学到的参数。

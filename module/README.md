@@ -1,6 +1,6 @@
 # zram_recomp —— qpace 硬件 LZ4 + zstd 冷页重压缩（KernelSU 模块）
 
-面向 **Xiaomi 17 (25113PN0EC, SM8850 / canoe)**、内核 `6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k`、Android 17 的自编 zram 驱动模块：用 `czram.ko` 替换 vendor zram，主压缩走 **QPaCE 硬件 LZ4（qpace-lz4）**，冷页用 **zstd 二级重压缩**，并适配 MIUI ExtM 的 UFS 写回与后台留存调优。
+面向 **Xiaomi 17 (25113PN0EC, SM8850 / canoe)**、内核 `6.12.69-android16-6-g43b5ab7e247d-abogki561813157-4k`、Android 17 的自编 zram 驱动模块：用 `czram.ko` 替换 vendor zram，主压缩走 **QPaCE 硬件 LZ4（qpace-lz4）**，冷页用 **zstd 二级重压缩**，并适配 MIUI ExtM 的 UFS 写回。本分支（clean）是**干净版**：不含任何 Scene swap-controller 的后台留存 / lmkd / VM 调参，只保留 zram 相关功能。
 
 ## 功能
 
@@ -9,14 +9,7 @@
 - **20 GiB zram**：`persist.sys.zram.disksize=16:20480`，由 MIUI PerfInit 开机设定大小并挂 `/dev/block/loop44` 为 backing_dev（`/data/extm/extm_file`）。
 - **MIUI ExtM 适配**：czram 提供 ExtM 需要的 `/sys/block/zram0/idle_stat`（10 个空闲老化等级页数）与 vold ExtM 写回语法 `"idle <pages> <level>"`（也兼容无前缀的 `"<pages> <level>"`），使 ExtM 的熄屏/内存压力写回正常工作。
 - **ExtM 配额兜底**：ExtM 日配额 `writeback_limit=1835008` 页（7 GiB）用尽后，service.sh 自动再补 7 GiB（每个自然日最多 4 次，合计最多 35 GiB/日）。
-- **后台留存调优（沿用 Scene swap-controller 4.4.0 的参数）**：
-  - lmkd PSI：`psi_partial_stall_ms=250`、`psi_complete_stall_ms=700`、`low=1001`、`medium=906`、`critical=800`（与 swap-controller 4.4.0 的 Android 11+ 分支一致）。MIUI 魔改 lmkd 的 `mi_update_props()` 会读 `persist.sys.mi.psi_partial_stall` / `persist.sys.mi.psi_complete_stall`（swap-controller `system.mi.prop` 值 250/800）覆盖 `ro.lmk.psi_*`，两个 persist 属性同样由 `post-fs-data.sh` 写入；`persist.sys.mmms.file.thrashing.percentage` / `critical.percentage` 为 30/60；
-  - 关闭 UMMS / 预加载 / 预启动 / 智能省电拦截等（`post-fs-data.sh` 的 persist 属性）；
-  - VM 参数：swappiness 125、vfs_cache_pressure 150、dirty 5/10、page-cluster 1、watermark_scale_factor 50、min_free_kbytes 32768、compaction_proactiveness 20、oom_dump_tasks 0 等；
-  - 关闭 MIUI `mi_reclaim`、停止 `mimd-service2_0`、THP 设为 `never`；
-  - 关键进程保护（需要时放入 `active_fg`，swappiness=0）；
-  - `device_config` / `settings`：max_cached_processes、max_phantom_processes、proactive_kills_enabled、phantom procs 监控等。
-- **不启用 MGLRU**：MGLRU 会触发死机，模块不触碰 `/sys/kernel/mm/lru_gen/enabled`（保持系统默认关闭）。
+- **不含 swap-controller 调参（干净版）**：本分支不写 `system.prop`，不改 lmkd / lmkd_native / `persist.sys.mi.*` / `persist.sys.mmms.*` / UMMS / 预加载 / 预启动 / VM 参数 / `device_config` / `settings` / `mi_reclaim` / `mimd` / THP，也不触碰 `/sys/kernel/mm/lru_gen/enabled`；所有 MIUI 内存管理保持原厂状态。
 - **算法漂移自愈**：若 MIUI PerfInit 或其他 zram 管理器（Zram_WebUI）重置了 comp_algorithm/recomp_algorithm，service.sh 会重新配置回 qpace-lz4 + zstd（最多 3 次重试）。
 
 ## 适用环境
@@ -33,7 +26,7 @@
 
 ## 安装 / 更新
 
-1. 从 Releases 下载 `zram_recomp-v1.0.3.zip`。
+1. 从 Releases 下载 `zram_recomp-v1.0.3-clean.zip`（干净版）或 `zram_recomp-v1.0.3.zip`（含 swap-controller 4.4.0 调参）。
 2. KernelSU 管理器「安装模块」选择 zip，重启。
 3. 验证（重启后）：
 
@@ -44,13 +37,6 @@ cat /sys/block/zram0/recomp_algorithm    # 期望 [zstd]
 cat /sys/block/zram0/idle_stat           # 10 个整数（空闲老化等级 1..10）
 cat /sys/block/zram0/bd_stat             # bd_count / bd_reads / bd_writes
 cat /sys/block/zram0/writeback_limit     # ExtM 当日剩余配额（页）
-getprop ro.lmk.psi_partial_stall_ms       # 250
-getprop ro.lmk.psi_complete_stall_ms      # 700
-getprop ro.lmk.medium                     # 906
-getprop persist.sys.mi.psi_partial_stall  # 250
-getprop persist.sys.mi.psi_complete_stall # 800（MIUI lmkd 实际读取的值）
-getprop persist.sys.mmms.file.thrashing.percentage           # 30
-getprop persist.sys.mmms.file.thrashing.critical.percentage  # 60
 ```
 
 ## 文件说明
@@ -60,14 +46,13 @@ getprop persist.sys.mmms.file.thrashing.critical.percentage  # 60
 | `module.prop` | 模块信息（id=zram_recomp）|
 | `czram.ko` | 自编 zram 驱动（qpace-lz4 + zstd + ExtM idle_stat/写回）|
 | `qpace_drv.ko` / `qpace_zram.ko` | QPaCE 硬件引擎驱动与 `qpace-lz4` crypto 算法 |
-| `post-fs-data.sh` | 开机 early：加载 qpace 驱动、卸载 vendor zram、insmod czram；写入后台留存 persist 属性与 `persist.sys.zram.disksize=16:20480` |
-| `service.sh` | 开机后配置/兜底 + 运行时调优 + zstd 冷页重压缩 + ExtM 配额兜底 |
-| `system.prop` | 开机加载的 lmkd / QTI 属性（swap-controller 值）|
+| `post-fs-data.sh` | 开机 early：加载 qpace 驱动、卸载 vendor zram、insmod czram；写入 `persist.sys.zram.disksize=16:20480` |
+| `service.sh` | 开机后配置/兜底 + zstd 冷页重压缩 + ExtM 配额兜底 |
 | `customize.sh` / `META-INF` | 安装校验脚本（内核版本 + ko sha256）|
 | `src/czram/` | czram 驱动源码（基于 android16-6.12.69 zram 改造）|
 | `scripts/build-zip.sh` | 重新打包模块 zip |
 
-运行时生成、不在发布包内的文件：`service.log`、`tuning.log`、`wb_state`、`zram_recomp.log`。
+运行时生成、不在发布包内的文件：`service.log`、`wb_state`、`zram_recomp.log`。
 
 ## 工作流程
 
@@ -76,7 +61,7 @@ getprop persist.sys.mmms.file.thrashing.critical.percentage  # 60
 1. 加载 `qpace_drv.ko`、`qpace_zram.ko`，确认 `/proc/crypto` 有 `qpace-lz4`。
 2. 若有旧 zram0 swap 先 swapoff，`hot_remove` 移除 vendor zram0，`rmmod zram`。
 3. `insmod czram.ko`（设备名 zram0），修 `/dev/block/zram0` 节点属主权限与 sysfs 节点权限。
-4. 写入 persist 调优属性（UMMS 关闭、预加载关闭、lmkd 相关等）与 `persist.sys.zram.disksize=16:20480`。
+4. 写入 `persist.sys.zram.disksize=16:20480`（干净版不带其他 persist 调优属性）。
 5. 失败回退：重新 `insmod /vendor_dlkm/lib/modules/zram.ko`，保证 zram0 存在。
 
 随后 MIUI PerfInit 读取 `persist.sys.zram.disksize` 设定 20 GiB、mkswap/swapon、挂 `backing_dev=/dev/block/loop44`。czram 的 `zram_reset_device()` 会把默认算法设回 `qpace-lz4` + `zstd`。
@@ -84,9 +69,8 @@ getprop persist.sys.mmms.file.thrashing.critical.percentage  # 60
 ### service.sh（开机后常驻）
 
 1. 等 `sys.boot_completed` 与 PerfInit 完成（`backing_dev` 出现）。
-2. 应用 lmkd/VM 调优、关键进程保护、关闭 mi_reclaim/mimd。
+2. （干净版不做任何 lmkd/VM 调优。）
 3. tick（120 秒）循环：
-   - 防漂移重设 lmkd 属性（变化时 `setprop lmkd.reinit 1`）、VM 参数、proc 保护、reclaim 关闭；
    - `extm_topup`：当 `writeback_limit==0` 且当日补充次数未达上限（4 次）时，写回 1835008（+7 GiB）；
    - 若 `comp_algorithm` 不是 `[qpace-lz4]` 或 `recomp_algorithm` 不含 `zstd`：重新 reconfigure（swapoff → reset → 设算法/backing_dev/disksize → mkswap+swapon，保底恢复 swap）；
    - 熄屏且距上轮 ≥40 分钟、电量 ≥25%：`do_recompress`（写 `idle=1800`，批量 `recompress type=idle max_pages=16384 threshold=1024`，最多 8 批）。
@@ -95,7 +79,6 @@ getprop persist.sys.mmms.file.thrashing.critical.percentage  # 60
 ```sh
 sh /data/adb/modules/zram_recomp/service.sh once    # 立即检查并 reconfigure（如需）
 sh /data/adb/modules/zram_recomp/service.sh rc      # 立即做一轮 zstd 冷页重压缩
-sh /data/adb/modules/zram_recomp/service.sh tune    # 立即重设整套运行时调优
 sh /data/adb/modules/zram_recomp/service.sh topup   # 手工触发 ExtM 配额兜底检查
 ```
 

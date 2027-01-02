@@ -22,64 +22,11 @@ case "$(getprop ro.board.platform) $(getprop ro.soc.model)" in
   *) exit 0 ;;
 esac
 
-# ---------------- 后台留存调优（借鉴 Scene swap-controller 4.4.0 的 system.mi.prop） ----------------
-# 关掉 MIUI/HyperOS 自己的内存管理/杀后台/预加载/预启动，改为靠内核回收 + lmkd 兜底（vm/lmkd 参数在 service.sh 设）
-# 值全部取自 swap-controller 4.4.0 的 system.mi.prop / system.qti.prop（小米 HyperOS 分支）
-for kv in \
-  persist.sys.umms:false \
-  persist.sys.umms.v2:false \
-  persist.sys.mms.enable:false \
-  persist.sys.mms.bg_apps_limit:32768 \
-  persist.sys.mms.compact_enable:false \
-  persist.sys.mms.use_integrated_memory_reclaim:false \
-  persist.sys.mmms.switch:1 \
-  persist.sys.mmms.cwpm.enable:false \
-  persist.sys.mmms.cwpm.thread:0 \
-  persist.sys.mmms.improve_cw_kill:false \
-  persist.sys.mmms.lowermem.improve_cw_kill:false \
-  persist.sys.mmms.mediummem.thread.enable:false \
-  persist.sys.mmms.cwpm:100 \
-  persist.sys.mmms.reclaim_switch:false \
-  persist.sys.mmms.file_page_clean:0 \
-  persist.sys.mmms.lowmem.wmark.boost.factor:0 \
-  persist.sys.mmms.file.thrashing.percentage:30 \
-  persist.sys.mmms.file.thrashing.critical.percentage:60 \
-  persist.sys.mmms.lowmem_kill_subprocess:0 \
-  persist.sys.mmms.skip.benchmark.kill:1 \
-  persist.sys.mmms.clean.cached.process.limit:0 \
-  persist.miui.boot.mopt.enable:false \
-  persist.sys.miui.resident.app.count:32768 \
-  persist.sys.miui.damon.enable:false \
-  persist.sys.app_dexfile_preload.enable:false \
-  persist.sys.precache.enable:false \
-  persist.sys.preload.enable:false \
-  persist.vendor.enable.preload:false \
-  persist.sys.prestart.proc:false \
-  persist.sys.spc.enabled:false \
-  persist.sys.spc.protect.critical.count:32768 \
-  persist.sys.stability.window_monitor.kill_when_leak:false \
-  persist.sys.stability.swapEnable:false \
-  persist.sys.smartpower.intercept.enable:false \
-  persist.sys.kill_heap_exception_app_enable:false \
-  persist.sys.mi.psi_partial_stall:250 \
-  persist.sys.mi.psi_complete_stall:800 \
-  persist.sys.mi.thrashing_limit_pct:100 \
-  persist.sys.mi.thrashing_critical_pct:100 \
-  persist.sys.min.swap.free:0 \
-  persist.sys.minfree_6g:16384,20480,32768,131072,262144,384000 \
-  persist.sys.minfree_8g:16384,20480,32768,131072,384000,524288 \
-  persist.sys.minfree_12g:16384,20480,131072,384000,524288,819200 \
-  persist.sys.minfree_def:16384,20480,32768,131072,384000,524288
-do
-  setprop "${kv%%:*}" "${kv#*:}"
-done
 # ZRAM 容量：MIUI PerfInit（/system_ext/xbin/system_perf_init，on load-bpf-programs 触发）解析 perfinit.conf
 # 的 zram_size（单位 MB）后，还会读 persist.sys.zram.disksize 覆盖之（日志 "modify zramsize: %d"）。
 # 反汇编确认该属性格式是 "内存档位GB:zram_MB"，逗号分隔的列表（按 sysinfo totalram 上取整 GB 匹配，本机 16）。
 # 单写 "20480" 不匹配（实测被忽略，仍为 16384MB）。post-fs-data 早于 load-bpf-programs，在这里设。
 setprop persist.sys.zram.disksize "16:20480"
-# ro.lmk.* / ro.vendor.qti.* 等开机早期属性写在模块 system.prop（KernelSU 在 post-fs-data 阶段加载），
-# service.sh 开机后再兜底重设一次并触发 lmkd reinit。
 
 # 保证 qpace_drv / qpace_zram 已加载（qpace-lz4 crypto 算法，本模块随包自带 ko）
 for m in qpace_drv qpace_zram; do

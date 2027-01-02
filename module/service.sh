@@ -5,8 +5,7 @@
 # 2) 周期对空闲冷页做 zstd 重压缩（idle 1800s, threshold=1024，只压压缩后 >=1KB 的页）。
 # 3) MIUI ExtM 负责 UFS 冷页写回（依赖 czram 提供的 idle_stat）；日配额（writeback_limit）
 #    用尽后由本脚本再补 7 GiB，每个自然日最多 EXTM_TOPUPS_PER_DAY 次（extm_topup）。
-# 4) 后台留存调优（沿用 Scene swap-controller 4.4.0 的参数）：lmkd / VM 参数防漂移、
-#    关闭 MIUI 内存回收相关组件。
+# 干净版：不含 Scene swap-controller 的任何后台留存 / lmkd / VM 调参，只保留 zram 相关功能。
 MODDIR=${0%/*}
 LOG="$MODDIR/service.log"
 STATE="$MODDIR/wb_state"
@@ -211,181 +210,14 @@ extm_topup() {
   log "extm quota exhausted -> top-up #$topup_cnt/$EXTM_TOPUPS_PER_DAY +$EXTM_ADD_PAGES pages (+7GiB), writeback_limit now $new ($day)"
 }
 
-# ---------------- 后台留存调优（借鉴 Scene swap-controller 4.4.0 的运行时部分） ----------------
-# 属性部分见模块 system.prop / post-fs-data.sh；这里做开机后的运行时参数 + 防止 MIUI 服务回写
-RP=/data/adb/ksu/bin/resetprop
-TUNE_LOG="$MODDIR/tuning.log"
-tlog() { echo "$(date '+%m-%d %H:%M:%S') $*" >> "$TUNE_LOG" 2>/dev/null; }
-rp() { [ -x "$RP" ] && "$RP" -n "$1" "$2" 2>/dev/null; }
-
-# value path：仅在当前值与目标不同时才写（记录变化到 tuning.log）
-setk() {
-  [ -f "$2" ] || return 0
-  old=$(cat "$2" 2>/dev/null)
-  [ "$old" = "$1" ] && return 0
-  echo "$1" > "$2" 2>/dev/null || return 0
-  tlog "set $2: $old -> $(cat "$2" 2>/dev/null)"
-}
-
-# 重设 lmkd 相关属性；有变化时返回 0，否则返回 1
-apply_lmk_props() {
-  changed=1
-  for kv in \
-    ro.lmk.use_psi:true ro.lmk.use_minfree_levels:false \
-    ro.lmk.psi_partial_stall_ms:250 ro.lmk.psi_complete_stall_ms:700 \
-    ro.lmk.pressure_after_kill_min_score:800 ro.lmk.thrashing_limit:100 ro.lmk.thrashing_limit_decay:10 \
-    ro.lmk.swap_free_low_percentage:1 ro.lmk.swap_util_max:100 ro.lmk.swap_is_low_kill_enable:0 \
-    ro.lmk.low:1001 ro.lmk.medium:906 ro.lmk.critical:800 ro.lmk.critical_upgrade:false \
-    ro.lmk.upgrade_pressure:100 ro.lmk.downgrade_pressure:100 ro.lmk.kill_heaviest_task:false \
-    ro.lmk.kill_timeout_ms:5000 ro.lmk.enhance_batch_kill:false ro.lmk.enable_adaptive_lmk:false \
-    ro.lmk.swap_compression_ratio:4 ro.lmk.lowmem_min_oom_score:1001 ro.lmk.direct_reclaim_threshold_ms:0 \
-    ro.lmk.kill_heaviest_task_dup:false ro.lmk.enable_preferred_apps:false ro.lmk.super_critical:800 \
-    ro.lmk.direct_reclaim_pressure:0 ro.lmk.reclaim_scan_threshold:0 ro.lmk.nstrat_low_swap:1 \
-    ro.lmk.nstrat_psi_partial_ms:250 ro.lmk.nstrat_psi_complete_ms:700 \
-    ro.lmk.psi_scrit_complete_stall_ms:800 ro.lmk.nstrat_psi_scrit_complete_stall_ms:800 \
-    ro.lmk.nstrat_wmark_boost_factor:0 ro.lmk.cache_percent:5 \
-    ro.vendor.perf.enable.prekill:false vendor.prekill_MIN_ADJ_to_Kill:906 vendor.prekill_MAX_ADJ_to_Kill:1001 \
-    vendor.debug.enable.memperfd:false vendor.appcompact.enable_app_compact:false vendor.perf.phr.enable:false \
-    ro.vendor.qti.sys.fw.bg_apps_limit:32768 ro.vendor.qti.sys.fw.empty_app_percent:145 \
-    ro.vendor.qti.sys.fw.trim_empty_percent:170 ro.vendor.qti.sys.fw.trim_cache_percent:170 \
-    ro.vendor.qti.sys.fw.trim_enable_memory:16777216 ro.vendor.qti.sys.fw.bservice_enable:enable \
-    ro.vendor.qti.sys.fw.bservice_limit:32768 ro.sys.fw.bg_apps_limit:32768 debug.video.recovery.killenable:false
-  do
-    k=${kv%%:*}; v=${kv#*:}
-    if [ "$(getprop "$k" 2>/dev/null)" != "$v" ]; then
-      rp "$k" "$v" && { changed=0; tlog "prop $k -> $v"; }
-    fi
-  done
-  # MIUI lmkd 的 mi_update_props() 会用 persist.sys.mi.psi_* 覆盖 ro.lmk.psi_*（swap-controller
-  # system.mi.prop 值 250/800）；这里同样防漂移。psi_complete_stall 不能超过 PSI window 1000ms。
-  for kv in \
-    persist.sys.mi.psi_partial_stall:250 \
-    persist.sys.mi.psi_complete_stall:800 \
-    persist.sys.mmms.switch:1 \
-    persist.sys.mmms.file.thrashing.percentage:30 \
-    persist.sys.mmms.file.thrashing.critical.percentage:60
-  do
-    k=${kv%%:*}; v=${kv#*:}
-    if [ "$(getprop "$k" 2>/dev/null)" != "$v" ]; then
-      setprop "$k" "$v" 2>/dev/null && { changed=0; tlog "prop $k -> $v"; }
-    fi
-  done
-  return $changed
-}
-
-apply_device_config() {
-  dput() {
-    [ "$(device_config get "$1" "$2" 2>/dev/null)" = "$3" ] && return 0
-    device_config put "$1" "$2" "$3" 2>/dev/null && tlog "device_config $1/$2=$3"
-  }
-  dput activity_manager max_cached_processes 32768
-  dput activity_manager max_phantom_processes 32768
-  dput activity_manager no_kill_cached_processes_post_boot_completed_duration_millis 2147483647
-  dput activity_manager max_empty_time_millis 2147483647
-  dput activity_manager kill_bg_restricted_cached_idle_settle_time 2147483647
-  dput activity_manager use_compaction false
-  dput activity_manager proactive_kills_enabled false
-  device_config put lmkd_native use_minfree_levels false 2>/dev/null
-  device_config delete lmkd_native thrashing_limit_critical >/dev/null 2>&1
-  settings put global settings_enable_monitor_phantom_procs false 2>/dev/null
-  settings put secure allowed_kill_battery_temp_threshhold 65535 2>/dev/null
-  tlog "device_config/settings applied"
-}
-
-apply_vm_tuning() {
-  setk 5 /proc/sys/vm/dirty_background_ratio
-  setk 10 /proc/sys/vm/dirty_ratio
-  setk 5000 /proc/sys/vm/dirty_expire_centisecs
-  setk 10000 /proc/sys/vm/dirty_writeback_centisecs
-  setk 150 /proc/sys/vm/vfs_cache_pressure
-  setk 20 /proc/sys/vm/compaction_proactiveness
-  setk 0 /proc/sys/vm/oom_dump_tasks
-  setk 1 /proc/sys/vm/page-cluster
-  setk 125 /proc/sys/vm/swappiness
-  setk 50 /proc/sys/vm/watermark_scale_factor
-  setk 0 /proc/sys/vm/watermark_boost_factor
-  setk 1 /proc/sys/vm/compact_unevictable_allowed
-  setk 0 /proc/sys/vm/oom_kill_allocating_task
-  setk 0 /proc/sys/vm/panic_on_oom
-  mfk=$(cat /proc/sys/vm/min_free_kbytes 2>/dev/null)
-  if [ -n "$mfk" ] && [ "$mfk" -lt 32768 ]; then setk 32768 /proc/sys/vm/min_free_kbytes; fi
-}
-
-# 关键进程保护：若关键进程没被系统放进子 memcg，则放入 active_fg（swappiness=0）。
-# 本机 MIUI 已把 system_server/systemui/home 等放进 /dev/memcg/mimd/critical*，会被跳过。
-apply_proc_protect() {
-  g=/dev/memcg/system/active_fg
-  if [ -d /dev/memcg/system ] && [ ! -d "$g" ]; then
-    mkdir -p "$g" 2>/dev/null
-    echo 0 > "$g/memory.swappiness" 2>/dev/null
-    echo 1 > "$g/memory.use_hierarchy" 2>/dev/null
-    echo 1 > "$g/memory.move_charge_at_immigrate" 2>/dev/null
-    echo 1 > "$g/memory.oom_control" 2>/dev/null
-    tlog "created $g (swappiness=0)"
-  fi
-  [ -d "$g" ] || return 0
-  for app in system_server com.android.systemui com.miui.home surfaceflinger android.hardware.graphics.composer vendor.qti.hardware.display.composer-service; do
-    pid=$(pidof "$app" 2>/dev/null | awk '{print $1}')
-    [ -n "$pid" ] || continue
-    mc=$(grep 'memory:' "/proc/$pid/cgroup" 2>/dev/null | cut -d/ -f3)
-    if [ -z "$mc" ]; then
-      echo "$pid" > "$g/cgroup.procs" 2>/dev/null && tlog "active_fg <- $app($pid)"
-    fi
-  done
-}
-
-# 关闭 MIUI 内存回收相关（mi_reclaim 内核池、mimd 守护、THP）
-apply_reclaim_off() {
-  if [ -f /sys/kernel/mi_reclaim/info ]; then
-    if ! grep -q 'enable_flags: 0x0 ' /sys/kernel/mi_reclaim/info 2>/dev/null; then
-      echo "enable 0" > /sys/kernel/mi_reclaim/info 2>/dev/null && tlog "mi_reclaim disabled"
-    fi
-  fi
-  if [ -f /sys/kernel/mm/transparent_hugepage/enabled ] && ! grep -q '\[never\]' /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null; then
-    echo never > /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null
-    tlog "thp enabled -> $(cat /sys/kernel/mm/transparent_hugepage/enabled 2>/dev/null)"
-  fi
-  if [ -f /sys/kernel/mm/transparent_hugepage/defrag ] && ! grep -q '\[never\]' /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null; then
-    echo never > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
-  fi
-  # 停 mimd 守护；mimdtrigger 是触发型 sysfs（写入后读回会被清空），只在服务还在跑时才写 -1
-  mt=/sys/module/perf_helper/mimd/mimdtrigger
-  if [ "$(getprop init.svc.mimd-service2_0 2>/dev/null)" = "running" ]; then
-    stop mimd-service2_0 2>/dev/null
-    tlog "stop mimd-service2_0 -> $(getprop init.svc.mimd-service2_0 2>/dev/null)"
-    if [ -f "$mt" ]; then
-      chmod 644 "$mt" 2>/dev/null; echo -1 > "$mt" 2>/dev/null; chmod 444 "$mt" 2>/dev/null
-      tlog "mimdtrigger <- -1"
-    fi
-  fi
-  if [ "$(getprop init.svc.mimd-service 2>/dev/null)" = "running" ]; then
-    stop mimd-service 2>/dev/null
-    tlog "stop mimd-service -> $(getprop init.svc.mimd-service 2>/dev/null)"
-  fi
-}
-
-apply_tuning() {
-  apply_lmk_props
-  if [ $? -eq 0 ] || [ "$1" = "reinit" ]; then
-    setprop lmkd.reinit 1 2>/dev/null
-    tlog "lmkd reinit triggered"
-  fi
-  apply_device_config
-  apply_vm_tuning
-  apply_proc_protect
-  apply_reclaim_off
-}
-
 load_state
 wait_boot
 wait_perfinit
-apply_tuning reinit
 
 # 手工测试
 case "$1" in
   once) reconfigure; exit $?;;
   rc) do_recompress; exit $?;;
-  tune) apply_tuning reinit; exit $?;;
   topup) extm_topup; exit $?;;
 esac
 
@@ -399,11 +231,6 @@ while [ $i -lt 15 ] && ! grep -q '/dev/block/zram0' /proc/swaps 2>/dev/null; do 
 tries=0
 off_cnt=0
 while true; do
-  # 运行时调优防止被 MIUI 服务回写（只在值漂移时才写）
-  if apply_lmk_props; then setprop lmkd.reinit 1 2>/dev/null; tlog "lmk props drifted, lmkd reinit"; fi
-  apply_vm_tuning
-  apply_proc_protect
-  apply_reclaim_off
   extm_topup
   if [ -e "$CTL/recomp_algorithm" ]; then
     # 主算法或副算法任一被其它管理器（PerfInit/Zram_WebUI 等）改掉就重配
